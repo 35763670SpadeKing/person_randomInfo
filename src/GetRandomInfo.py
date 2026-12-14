@@ -9,7 +9,7 @@ import openpyxl
 DEFAULT_ZHEJIANG_RATIO = 0.9
 DEFAULT_NUM_RECORDS = 1000
 COLUMNS = (
-    "Name", "ID Card", "Occupation", "Married", "Zip Code", "Address", "户籍地址",
+    "Name", "Gender", "ID Card", "Education", "Occupation", "Married", "Zip Code", "Address", "户籍地址",
     "License Plate", "Mobile Number", "Bank Card", "Credit Card", "Email", "IP Address", "Time"
 )
 
@@ -43,7 +43,16 @@ SENIOR_OCCUPATIONS = (
     ("保洁员", 7), ("保安", 6), ("自由职业者", 4),
 )
 
-MARITAL_STATUSES = ("已婚", "未婚")
+MARITAL_STATUSES = ("已婚", "未婚", "离异", "丧偶")
+# 主流银行 19 位银联借记卡真实 6 位 BIN 前缀（工行、建行、农行、中行、交行、邮储）
+BANK_CARD_BINS = (
+    "622202", "621226",  # 工商银行
+    "622700", "621700",  # 建设银行
+    "622848",            # 农业银行
+    "621661",            # 中国银行
+    "622260", "622262",  # 交通银行
+    "622150", "621799",  # 邮储银行
+)
 
 # 姓氏字典：涵盖全国高频大姓及常见传统单姓（自动去重并保留顺序）
 SURNAMES = "".join(dict.fromkeys(
@@ -114,6 +123,20 @@ _ADULT_JOBS, _ADULT_WEIGHTS = zip(*ADULT_OCCUPATIONS)
 _SENIOR_JOBS, _SENIOR_WEIGHTS = zip(*SENIOR_OCCUPATIONS)
 
 
+EDUCATION_LEVELS = ("初中及以下", "高中/中专", "大专", "本科", "硕士及以上")
+STRICT_DEGREE_OCCUPATIONS = frozenset({
+    "软件工程师", "律师", "中小学教师", "医护人员", "基层公务员", "银行柜员"
+})
+WHITE_COLLAR_OCCUPATIONS = frozenset({
+    "公司职员", "会计", "出纳", "行政专员", "文员", "采购员", "外贸业务员",
+    "电商运营", "平面设计", "部门经理", "保险顾问", "房产中介"
+})
+BLUE_COLLAR_OCCUPATIONS = frozenset({
+    "工厂普工", "保安", "保洁员", "务农人员", "装修工人", "水电维修工",
+    "电工", "厨师", "货车司机", "外卖骑手", "快递员", "餐饮店员", "超市收银员"
+})
+
+
 def get_job(age: int = None) -> str:
     """按年龄段与现实分布生成随机职业"""
     if age is not None and age >= 60:
@@ -123,9 +146,30 @@ def get_job(age: int = None) -> str:
     return random.choices(_ADULT_JOBS, weights=_ADULT_WEIGHTS, k=1)[0]
 
 
+def get_education(age: int = None, occupation: str = None) -> str:
+    """按年龄段与职业门槛生成符合现实分布的学历"""
+    if age is not None and age >= 60:
+        weights = [64.0, 24.0, 7.0, 4.5, 0.5]
+    elif age is not None and age < 25:
+        weights = [6.0, 20.0, 32.0, 39.0, 3.0 if age >= 22 else 0.0]
+    else:
+        weights = [28.0, 28.0, 22.0, 19.0, 3.0]
+
+    if occupation in STRICT_DEGREE_OCCUPATIONS:
+        weights = [0.0, 3.0, 22.0, 63.0, 12.0 if (age is None or age >= 22) else 0.0]
+    elif occupation in WHITE_COLLAR_OCCUPATIONS:
+        multipliers = (0.25, 0.85, 1.4, 1.5, 1.2)
+        weights = [w * m for w, m in zip(weights, multipliers)]
+    elif occupation in BLUE_COLLAR_OCCUPATIONS:
+        multipliers = (1.5, 1.4, 0.7, 0.3, 0.0)
+        weights = [w * m for w, m in zip(weights, multipliers)]
+
+    return random.choices(EDUCATION_LEVELS, weights=weights, k=1)[0]
+
+
 def get_gender() -> str:
-    """生成随机性别 ('M' 或 'F')"""
-    return random.choice("MF")
+    """按中国现实人口性别比（约 51.2% 男 / 48.8% 女）生成随机性别 ('M' 或 'F')"""
+    return "M" if random.random() < 0.512 else "F"
 
 # 浙江省现行区县行政区划代码（已移除撤销的江干区、下城区、江东区，补充临平区、钱塘区）
 ZHEJIANG_AREA_CODES = {
@@ -465,14 +509,27 @@ def _random_birth_date(min_age: int = 20, max_age: int = 70) -> str:
 
 
 def get_bank_card() -> str:
-    """生成一个 62 开头、19 位且通过 Luhn 校验的银行卡号"""
-    prefix18 = "62" + "".join(random.choices("0123456789", k=16))
+    """生成 19 位使用主流银行真实 BIN 前缀且通过 Luhn 校验的借记卡号"""
+    bin_prefix = random.choice(BANK_CARD_BINS)
+    prefix18 = bin_prefix + "".join(random.choices("0123456789", k=12))
     return prefix18 + calc_luhn_check_digit(prefix18)
 
 
-def get_married() -> str:
-    """生成随机婚姻状况"""
-    return random.choice(MARITAL_STATUSES)
+def get_married(age: int = None, gender: str = None) -> str:
+    """按年龄与法定婚龄生成符合现实分布的婚姻状况"""
+    if age is None:
+        return random.choices(MARITAL_STATUSES, weights=(65, 28, 5, 2), k=1)[0]
+
+    legal_age = 22 if gender == "M" else 20
+    if age < legal_age:
+        return "未婚"
+    if age < 25:
+        return random.choices(MARITAL_STATUSES, weights=(14, 85, 1, 0), k=1)[0]
+    if age < 35:
+        return random.choices(MARITAL_STATUSES, weights=(58, 38, 4, 0), k=1)[0]
+    if age < 60:
+        return random.choices(MARITAL_STATUSES, weights=(84, 8, 7, 1), k=1)[0]
+    return random.choices(MARITAL_STATUSES, weights=(78, 2, 5, 15), k=1)[0]
 
 # 汇总所有信息
 def calc_id_card_checksum(id17: str) -> str:
@@ -732,11 +789,17 @@ def generate_person_record(zj_ratio: float = DEFAULT_ZHEJIANG_RATIO) -> list:
         zj_ratio=zj_ratio,
     )
 
+    gender_label = "男" if name_sex == "M" else "女"
+    occupation = get_job(age=age)
+    education = get_education(age=age, occupation=occupation)
+
     return [
         name,
+        gender_label,
         id_card,
-        get_job(age=age),
-        get_married(),
+        education,
+        occupation,
+        get_married(age=age, gender=name_sex),
         current_zip_code,
         generate_residential_address(current_region),
         generate_hukou_address(hukou_region),
@@ -766,6 +829,12 @@ def main(num_records: int = DEFAULT_NUM_RECORDS, zj_ratio: float = DEFAULT_ZHEJI
         ws = wb.active
         if ws.max_row == 0:
             ws.append(list(COLUMNS))
+        else:
+            existing_header = [cell.value for cell in ws[1]]
+            if existing_header != list(COLUMNS):
+                raise ValueError(
+                    f"现有文件 {file_path} 的表头与当前模板不一致，请先备份或删除旧文件后再运行。"
+                )
     else:
         wb = openpyxl.Workbook()
         ws = wb.active
